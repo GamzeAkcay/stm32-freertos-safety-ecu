@@ -3,6 +3,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "can_bus.hpp"
+#include "uds_server.hpp"
 #include <atomic>
 
 extern "C" {
@@ -148,52 +149,56 @@ private:
   const TiltMonitor& tilt_;
 };
 
-// ----------------------------------------------------------- CanResponder
-// GEÇİCİ TEST: her mesajda mavi LED'i değiştirir, 0x321'e 0x322 ile aynı veriyi döndürür
-class CanResponder {
+// -------------------------------------------------------------- CanRouter
+// Gelen CAN mesajlarını kuyruktan alır ve ilgili modüle dağıtır
+class CanRouter {
 public:
-  explicit CanResponder(CanBus& can) : can_(can) {}
+  CanRouter(CanBus& can, UdsServer& uds) : can_(can), uds_(uds) {}
 
   void start(UBaseType_t priority) {
-    xTaskCreate(&CanResponder::taskEntry, "CanRx", 256, this, priority, nullptr);
+    xTaskCreate(&CanRouter::taskEntry, "CanRx", 512, this, priority, nullptr);
   }
 
 private:
-  static void taskEntry(void* arg) { static_cast<CanResponder*>(arg)->run(); }
+  static void taskEntry(void* arg) { static_cast<CanRouter*>(arg)->run(); }
 
   void run() {
     CanFrame f;
     for (;;) {
       if (can_.receive(f, portMAX_DELAY)) {
-        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_15);
-        if (f.id == 0x321) {
-          can_.send(0x322, f.data, f.len, pdMS_TO_TICKS(10));
-        }
+        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_15);   // mavi: mesaj geldi
+        uds_.onCanFrame(f);
       }
     }
   }
 
-  CanBus& can_;
+  CanBus&    can_;
+  UdsServer& uds_;
 };
 
-// Statik nesneler
-CanBus       canBus(hcan1);
-TiltMonitor  tiltMonitor(hspi1);
-Heartbeat    heartbeat(canBus, tiltMonitor);
-CanResponder canResponder(canBus);
+/// Statik nesneler
+CanBus      canBus(hcan1);
+TiltMonitor tiltMonitor(hspi1);
+Heartbeat   heartbeat(canBus, tiltMonitor);
+UdsServer   udsServer(canBus);
+CanRouter   canRouter(canBus, udsServer);
 
-}  // namespace
+// ISO-TP'nin Flow Control göndermek için kullandığı fonksiyon
+void udsCanSend(const uint8_t* data, uint8_t len)
+{
+  canBus.send(UdsServer::kResponseId, data, len, pdMS_TO_TICKS(10));
+}
 
 extern "C" void app_main(void)
 {
   if (!canBus.init()) {
     Error_Handler();
   }
+  udsServer.init(udsCanSend);
   tiltMonitor.start(4);
-  canResponder.start(3);
+  canRouter.start(3);
   heartbeat.start(2);
 }
-
 extern "C" void app_request_clear(void)
 {
   tiltMonitor.requestClear();
@@ -204,4 +209,5 @@ extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan)
   if (hcan == &hcan1) {
     canBus.onRxInterrupt();
   }
+}
 }
