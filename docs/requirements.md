@@ -20,7 +20,7 @@ Verification methods: **M** = measurement (logic analyzer / timestamps), **H** =
 | ID | Requirement | Method | Result |
 |---|---|---|---|
 | REQ-T01 | The accelerometer is sampled every 10 ms, jitter ≤ 50 µs (measured at a GPIO toggled by the sampling task) | M | TBD |
-| REQ-T02 | A heartbeat frame is sent on CAN every 100 ms ± 1 ms | M, H | TBD |
+| REQ-T02 | A heartbeat frame is sent on CAN every 100 ms ± 1 ms | M, H | ~100 ms checked with candump -td; logic analyzer measurement pending |
 | REQ-T03 | After a fault is confirmed, the safe-state output is set within 5 ms | M | TBD |
 | REQ-T04 | The application answers UDS requests within 50 ms (P2 server time) | H | TBD |
 | REQ-T05 | After `0x10 02`, the bootloader is ready to accept a download within 500 ms | H | TBD |

@@ -35,7 +35,7 @@ Requirements are written before the code, and every requirement gets a measured 
 | Latched safe state, cleared only when the fault is gone | REQ-F03 | ✅ Done (button as clear command; moving to UDS `0x14`) |
 | Started by the bootloader from `0x08008000` | REQ-B01 | ✅ Done (5/5 resets, verified by hand) |
 | Application layer in embedded C++ (static allocation, no exceptions/RTTI) | REQ-R05 | ⏳ Planned |
-| CAN driver task with queue-based RX and mutex-protected TX, 100 ms heartbeat | REQ-T02 | ⏳ Planned |
+| CAN driver task with queue-based RX and mutex-protected TX, 100 ms heartbeat | REQ-T02 | ✅ Done (period checked with candump; precise measurement pending) |
 | UDS server in the application: `0x22` read version, `0x10 02` hand over to bootloader | REQ-B02, B03, T04 | ⏳ Planned |
 | Update over CAN without touching the board | REQ-B03 | ⏳ Planned |
 | DTCs: read with `0x19`, clear with `0x14` | REQ-F04 | ⏳ Planned |

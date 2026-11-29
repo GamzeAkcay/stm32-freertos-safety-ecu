@@ -2,39 +2,17 @@
 #include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "can_bus.hpp"
+#include <atomic>
 
-// CubeMX'in main.c'de oluşturduğu SPI değişkeni. C dosyasında tanımlı olduğu için extern "C"
 extern "C" {
 extern SPI_HandleTypeDef hspi1;
+extern CAN_HandleTypeDef hcan1;
 }
 
 namespace {
 
-// ---------------------------------------------------------------- Blinker
-class Blinker {
-public:
-  explicit Blinker(uint16_t pin) : pin_(pin) {}
-
-  void start(const char* name, UBaseType_t priority) {
-    xTaskCreate(&Blinker::taskEntry, name, 256, this, priority, nullptr);
-  }
-
-private:
-  static void taskEntry(void* arg) { static_cast<Blinker*>(arg)->run(); }
-
-  void run() {
-    for (;;) {
-      HAL_GPIO_TogglePin(GPIOD, pin_);
-      vTaskDelay(pdMS_TO_TICKS(500));
-    }
-  }
-
-  uint16_t pin_;
-};
-
 // ------------------------------------------------------------ TiltMonitor
-// LIS3DSH ivmeölçeri 10 ms'de bir okur, devrilmeyi debounce ile onaylar,
-// arızayı kilitler ve LED'leri sürer.
 class TiltMonitor {
 public:
   explicit TiltMonitor(SPI_HandleTypeDef& spi) : spi_(spi) {}
@@ -43,32 +21,33 @@ public:
     xTaskCreate(&TiltMonitor::taskEntry, "Tilt", 256, this, priority, &handle_);
   }
 
-  // Başka bir task'tan çağrılır: "kart düzse arızayı temizle"
   void requestClear() {
     if (handle_ != nullptr) {
       xTaskNotifyGive(handle_);
     }
   }
 
+  // Başka task'lardan okunabilir (atomic: okuma yarıda kesilemez)
+  bool isLatched() const { return latched_.load(); }
+
 private:
-  // Sihirli sayılar yerine isimli sabitler
-  static constexpr int16_t  kTiltLimit      = 11800;  // ~45 derece (1 g ~ 16700)
-  static constexpr uint32_t kConfirmSamples = 50;     // 50 x 10 ms = 500 ms
+  static constexpr int16_t  kTiltLimit      = 11800;
+  static constexpr uint32_t kConfirmSamples = 50;
   static constexpr uint8_t  kRegWhoAmI      = 0x0F;
-  static constexpr uint8_t  kExpectedId     = 0x3F;   // LIS3DSH kimliği
+  static constexpr uint8_t  kExpectedId     = 0x3F;
   static constexpr uint8_t  kRegCtrl4       = 0x20;
-  static constexpr uint8_t  kCtrl4Value     = 0x67;   // 100 Hz, X/Y/Z açık
+  static constexpr uint8_t  kCtrl4Value     = 0x67;
   static constexpr uint8_t  kRegOutX        = 0x28;
   static constexpr uint8_t  kRegOutY        = 0x2A;
 
   static void taskEntry(void* arg) { static_cast<TiltMonitor*>(arg)->run(); }
 
   void run() {
-    __HAL_SPI_ENABLE(&spi_);          // ilk aktarımdan önce SPI'ı aç (Ekim'deki 0xFF hatası)
+    __HAL_SPI_ENABLE(&spi_);
     vTaskDelay(pdMS_TO_TICKS(10));
 
     if (readReg(kRegWhoAmI) != kExpectedId) {
-      setLeds(false, true);           // sensör cevap vermiyor: kırmızı yak ve dur
+      setLeds(false, true);
       for (;;) { vTaskDelay(pdMS_TO_TICKS(1000)); }
     }
     writeReg(kRegCtrl4, kCtrl4Value);
@@ -77,7 +56,6 @@ private:
     for (;;) {
       const bool tilted = isTilted(readAxis(kRegOutX), readAxis(kRegOutY));
 
-      // Debounce: kesintisiz eğimi say, bir kez bile düzse sıfırla
       if (tilted) {
         if (tiltCount_ < kConfirmSamples) { tiltCount_++; }
       } else {
@@ -86,10 +64,10 @@ private:
 
       if (tiltCount_ >= kConfirmSamples) { latched_ = true; }
 
-      // Temizleme isteği geldiyse ve kart düzse kilidi aç
       if (ulTaskNotifyTake(pdTRUE, 0) > 0 && !tilted) { latched_ = false; }
 
-      setLeds(!latched_, latched_);
+      const bool latched = latched_.load();
+      setLeds(!latched, latched);
       vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10));
     }
   }
@@ -99,7 +77,7 @@ private:
   }
 
   uint8_t readReg(uint8_t reg) {
-    uint8_t tx = reg | 0x80;          // en üst bit 1 = okuma
+    uint8_t tx = reg | 0x80;
     uint8_t rx = 0;
     csLow();
     HAL_SPI_Transmit(&spi_, &tx, 1, 10);
@@ -109,7 +87,7 @@ private:
   }
 
   void writeReg(uint8_t reg, uint8_t val) {
-    uint8_t tx[2] = { static_cast<uint8_t>(reg & 0x7F), val };   // en üst bit 0 = yazma
+    uint8_t tx[2] = { static_cast<uint8_t>(reg & 0x7F), val };
     csLow();
     HAL_SPI_Transmit(&spi_, tx, 2, 10);
     csHigh();
@@ -132,22 +110,98 @@ private:
   SPI_HandleTypeDef& spi_;
   TaskHandle_t handle_ = nullptr;
   uint32_t tiltCount_ = 0;
-  bool latched_ = false;
+  std::atomic<bool> latched_{false};
 };
 
-// Statik nesneler: new yok, program başlarken bir kez oluşturulur
-Blinker     blueBlinker(GPIO_PIN_15);
-TiltMonitor tiltMonitor(hspi1);
+// -------------------------------------------------------------- Heartbeat
+// Her 100 ms'de bir 0x100: [durum, çalışma süresi (ms, 4 byte)]
+class Heartbeat {
+public:
+  Heartbeat(CanBus& can, const TiltMonitor& tilt) : can_(can), tilt_(tilt) {}
+
+  void start(UBaseType_t priority) {
+    xTaskCreate(&Heartbeat::taskEntry, "Heartbeat", 256, this, priority, nullptr);
+  }
+
+private:
+  static constexpr uint32_t kId = 0x100;
+
+  static void taskEntry(void* arg) { static_cast<Heartbeat*>(arg)->run(); }
+
+  void run() {
+    TickType_t lastWake = xTaskGetTickCount();
+    for (;;) {
+      const uint32_t uptime = xTaskGetTickCount();   // 1 tick = 1 ms
+      const uint8_t data[5] = {
+        static_cast<uint8_t>(tilt_.isLatched() ? 1 : 0),
+        static_cast<uint8_t>(uptime >> 24),
+        static_cast<uint8_t>(uptime >> 16),
+        static_cast<uint8_t>(uptime >> 8),
+        static_cast<uint8_t>(uptime),
+      };
+      can_.send(kId, data, sizeof(data), pdMS_TO_TICKS(10));
+      vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(100));
+    }
+  }
+
+  CanBus& can_;
+  const TiltMonitor& tilt_;
+};
+
+// ----------------------------------------------------------- CanResponder
+// GEÇİCİ TEST: her mesajda mavi LED'i değiştirir, 0x321'e 0x322 ile aynı veriyi döndürür
+class CanResponder {
+public:
+  explicit CanResponder(CanBus& can) : can_(can) {}
+
+  void start(UBaseType_t priority) {
+    xTaskCreate(&CanResponder::taskEntry, "CanRx", 256, this, priority, nullptr);
+  }
+
+private:
+  static void taskEntry(void* arg) { static_cast<CanResponder*>(arg)->run(); }
+
+  void run() {
+    CanFrame f;
+    for (;;) {
+      if (can_.receive(f, portMAX_DELAY)) {
+        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_15);
+        if (f.id == 0x321) {
+          can_.send(0x322, f.data, f.len, pdMS_TO_TICKS(10));
+        }
+      }
+    }
+  }
+
+  CanBus& can_;
+};
+
+// Statik nesneler
+CanBus       canBus(hcan1);
+TiltMonitor  tiltMonitor(hspi1);
+Heartbeat    heartbeat(canBus, tiltMonitor);
+CanResponder canResponder(canBus);
 
 }  // namespace
 
 extern "C" void app_main(void)
 {
+  if (!canBus.init()) {
+    Error_Handler();
+  }
   tiltMonitor.start(4);
-  blueBlinker.start("Blink", 1);
+  canResponder.start(3);
+  heartbeat.start(2);
 }
 
 extern "C" void app_request_clear(void)
 {
   tiltMonitor.requestClear();
+}
+
+extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan)
+{
+  if (hcan == &hcan1) {
+    canBus.onRxInterrupt();
+  }
 }
