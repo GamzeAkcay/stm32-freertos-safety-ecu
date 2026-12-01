@@ -7,7 +7,7 @@
 namespace {
 
 // F189: yazılım sürümü (4 karakter: cevap tek çerçeveye sığmalı)
-constexpr uint8_t kSwVersion[4] = { 'v', '1', '.', '0' };
+constexpr uint8_t kSwVersion[4] = { 'v', '1', '.', '1' };
 
 // Bootloader'a bırakılan not: CCM RAM'in başı, reset sonrası silinmez
 volatile uint32_t* const kBootRequest = reinterpret_cast<volatile uint32_t*>(0x10000000);
