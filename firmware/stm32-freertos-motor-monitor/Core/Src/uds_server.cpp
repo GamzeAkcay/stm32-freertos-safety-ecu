@@ -7,7 +7,7 @@
 namespace {
 
 // F189: yazılım sürümü (4 karakter: cevap tek çerçeveye sığmalı)
-constexpr uint8_t kSwVersion[4] = { 'v', '1', '.', '2' };
+constexpr uint8_t kSwVersion[4] = { 'v', '1', '.', '3' };
 
 // Bootloader'a bırakılan not: CCM RAM'in başı, reset sonrası silinmez
 volatile uint32_t* const kBootRequest = reinterpret_cast<volatile uint32_t*>(0x10000000);
@@ -18,6 +18,7 @@ constexpr uint8_t kSidSessionControl = 0x10;
 constexpr uint8_t kSidClearDtc       = 0x14;
 constexpr uint8_t kSidReadDtc        = 0x19;
 constexpr uint8_t kSidReadDataById   = 0x22;
+constexpr uint8_t kSidRoutineControl = 0x31;
 constexpr uint8_t kNegativeResponse  = 0x7F;
 
 // Hata kodları (NRC: Negative Response Code)
@@ -54,6 +55,7 @@ void UdsServer::handleRequest(const uint8_t* req, uint16_t len)
     case kSidClearDtc:       handleClearDtc(req, len);       break;
     case kSidReadDtc:        handleReadDtc(req, len);        break;
     case kSidReadDataById:   handleReadDataById(req, len);   break;
+    case kSidRoutineControl: handleRoutineControl(req, len); break;
     default:                 sendNegative(req[0], kNrcServiceNotSupported); break;
   }
 }
@@ -78,7 +80,7 @@ void UdsServer::handleSessionControl(const uint8_t* req, uint16_t len)
   }
 }
 
-// 22 F1 89 -> 62 F1 89 'v' '1' '.' '2'
+// 22 F1 89 -> 62 F1 89 'v' '1' '.' '3'
 void UdsServer::handleReadDataById(const uint8_t* req, uint16_t len)
 {
   if (len != 3) {
@@ -137,6 +139,31 @@ void UdsServer::handleClearDtc(const uint8_t* req, uint16_t len)
     return;
   }
   const uint8_t resp[1] = { 0x54 };
+  sendResponse(resp, sizeof(resp));
+}
+
+// 31 01 F0 01 -> devrilme taklidini başlat, 31 02 F0 01 -> durdur (test özelliği)
+void UdsServer::handleRoutineControl(const uint8_t* req, uint16_t len)
+{
+  if (len != 4) {
+    sendNegative(kSidRoutineControl, kNrcIncorrectLength);
+    return;
+  }
+  const uint8_t  sub = req[1];
+  const uint16_t rid = static_cast<uint16_t>((req[2] << 8) | req[3]);
+  if (rid != 0xF001) {
+    sendNegative(kSidRoutineControl, kNrcRequestOutOfRange);
+    return;
+  }
+  if (sub == 0x01) {
+    injection_.rollover = true;
+  } else if (sub == 0x02) {
+    injection_.rollover = false;
+  } else {
+    sendNegative(kSidRoutineControl, kNrcSubFunctionNotSupported);
+    return;
+  }
+  const uint8_t resp[4] = { 0x71, sub, req[2], req[3] };
   sendResponse(resp, sizeof(resp));
 }
 

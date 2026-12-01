@@ -34,14 +34,14 @@ Requirements are written before the code, and every requirement gets a measured 
 | Rollover detection: > ~45° for 500 ms continuously | REQ-F01 | ✅ Done, verified by hand |
 | Latched safe state, cleared only when the fault is gone | REQ-F03 | ✅ Done (cleared via UDS `0x14`; rejected with NRC 0x22 while the fault is active) |
 | Started by the bootloader from `0x08008000` | REQ-B01 | ✅ Done (5/5 resets, verified by hand) |
-| Application layer in embedded C++ (static allocation, no exceptions/RTTI) | REQ-R05 | ⏳ Planned |
+| Application layer in embedded C++ (static allocation, no exceptions/RTTI) | REQ-R05 | ✅ Done |
 | CAN driver task with queue-based RX and mutex-protected TX, 100 ms heartbeat | REQ-T02 | ✅ Done (period checked with candump; precise measurement pending) |
 | UDS server in the application: `0x22` read version, `0x10 02` hand over to bootloader | REQ-B02, B03, T04 | ✅ Done (0x22 F189 and 0x10 02 verified on hardware; response time not yet measured) |
 | Update over CAN without touching the board | REQ-B03 | ✅ Done (v1.0 → v1.1 over CAN, verified on hardware) |
 | DTCs: read with `0x19`, clear with `0x14` | REQ-F04 | ✅ Done (DTC 0x900100, status 0x09 active / 0x08 stored, verified on hardware) |
 | Independent watchdog with per-task liveness check-ins, reset cause readable over UDS | REQ-F05 | ⏳ Planned |
 | Boot counter: bootloader stops jumping into an image that keeps crashing | REQ-B04, B05 | ⏳ Planned |
-| Automated HIL test suite on the Raspberry Pi (pytest + python-can) | all | ⏳ Planned |
+| Automated HIL test suite on the Raspberry Pi (pytest + python-can) | all | ✅ Done (7/7 passed) |
 | Timing measurements with a logic analyzer | REQ-T01, T03 | ⏳ Planned |
 
 ## Planned software structure
@@ -86,3 +86,19 @@ tools/      tester-side scripts (planned)
 ## Build
 
 Open `firmware/stm32-freertos-motor-monitor` in STM32CubeIDE, build, and flash with the on-board ST-LINK. Peripheral configuration is in the `.ioc` file (open it with STM32CubeMX).
+
+## Test results
+
+Automated hardware-in-the-loop suite in [`tools/hil`](tools/hil) (pytest + python-can on the Raspberry Pi), started from the laptop with `tools/hil_run.sh`. Faults are simulated with a UDS routine (`0x31 F001`), so the board is never touched. Full output: [docs/hil-results.txt](docs/hil-results.txt)
+
+| Test | Requirement | Result |
+|---|---|---|
+| Software version via `0x22 F189` | REQ-B02, T04 | response in 0.7 ms |
+| Unknown data identifier rejected (NRC `0x31`) | – | passed |
+| Heartbeat period | REQ-T02 | 100 ms on the ECU clock (30/30 frames); tester-side mean 99.76 ms, worst deviation 0.31 ms |
+| Rollover DTC lifecycle: active → clear rejected → stored → cleared | REQ-F01, F03, F04, F06 | passed |
+| 300 ms tilt is debounced (no fault) | REQ-F01 | passed |
+| Fault reaction time (injection → fault on CAN) | REQ-F01 | 510 ms (500 ms debounce) |
+| Update over CAN without touching the board | REQ-B03 | 7.5 s update, 8.4 s full cycle |
+
+**7 passed in 13.2 s.**
