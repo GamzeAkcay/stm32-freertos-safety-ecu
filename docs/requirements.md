@@ -31,8 +31,8 @@ Verification methods: **M** = measurement (logic analyzer / timestamps), **H** =
 |---|---|---|---|
 | REQ-F01 | Tilt above ~45° continuously for 500 ms raises a rollover DTC and enters the safe state | U, H | TBD (verified by hand) |
 | REQ-F02 | Acceleration magnitude above a shock threshold raises a shock DTC *(planned for a later stage)* | U, H | TBD |
-| REQ-F03 | The safe state is latched; it is cleared only by `0x14` and only if no fault condition is still present | U, H | TBD |
-| REQ-F04 | Stored DTCs can be read with `0x19` | H | TBD |
+| REQ-F03 | The safe state is latched; it is cleared only by `0x14` and only if no fault condition is still present | U, H | ✅ Verified on hardware: 0x14 rejected (7F 14 22) while active, accepted (54) once the board is level (HIL test pending) |
+| REQ-F04 | Stored DTCs can be read with `0x19` | H | ✅ Verified on hardware: 59 02 09 90 01 00 09 while active, status 08 when stored (HIL test pending) |
 | REQ-F05 | If any monitored task misses its liveness check-in, the independent watchdog resets the MCU within 500 ms; the reset cause can be read over UDS after reboot | H | TBD |
 | REQ-F06 | Test builds offer fault-injection routines (`0x31`) that simulate each fault without touching the hardware | R, H | TBD |
 

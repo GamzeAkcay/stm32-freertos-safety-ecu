@@ -32,13 +32,13 @@ Requirements are written before the code, and every requirement gets a measured 
 | ISR → queue → task pattern with debounce (user button) | – | ✅ Done |
 | LIS3DSH accelerometer over SPI1, periodic 10 ms sampling (`vTaskDelayUntil`) | REQ-T01 | ✅ Done (jitter not yet measured) |
 | Rollover detection: > ~45° for 500 ms continuously | REQ-F01 | ✅ Done, verified by hand |
-| Latched safe state, cleared only when the fault is gone | REQ-F03 | ✅ Done (button as clear command; moving to UDS `0x14`) |
+| Latched safe state, cleared only when the fault is gone | REQ-F03 | ✅ Done (cleared via UDS `0x14`; rejected with NRC 0x22 while the fault is active) |
 | Started by the bootloader from `0x08008000` | REQ-B01 | ✅ Done (5/5 resets, verified by hand) |
 | Application layer in embedded C++ (static allocation, no exceptions/RTTI) | REQ-R05 | ⏳ Planned |
 | CAN driver task with queue-based RX and mutex-protected TX, 100 ms heartbeat | REQ-T02 | ✅ Done (period checked with candump; precise measurement pending) |
 | UDS server in the application: `0x22` read version, `0x10 02` hand over to bootloader | REQ-B02, B03, T04 | ✅ Done (0x22 F189 and 0x10 02 verified on hardware; response time not yet measured) |
 | Update over CAN without touching the board | REQ-B03 | ✅ Done (v1.0 → v1.1 over CAN, verified on hardware) |
-| DTCs: read with `0x19`, clear with `0x14` | REQ-F04 | ⏳ Planned |
+| DTCs: read with `0x19`, clear with `0x14` | REQ-F04 | ✅ Done (DTC 0x900100, status 0x09 active / 0x08 stored, verified on hardware) |
 | Independent watchdog with per-task liveness check-ins, reset cause readable over UDS | REQ-F05 | ⏳ Planned |
 | Boot counter: bootloader stops jumping into an image that keeps crashing | REQ-B04, B05 | ⏳ Planned |
 | Automated HIL test suite on the Raspberry Pi (pytest + python-can) | all | ⏳ Planned |

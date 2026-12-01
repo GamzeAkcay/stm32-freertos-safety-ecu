@@ -5,6 +5,7 @@
 #include "can_bus.hpp"
 #include "uds_server.hpp"
 #include <atomic>
+#include "fault_manager.hpp"
 
 extern "C" {
 extern SPI_HandleTypeDef hspi1;
@@ -14,22 +15,15 @@ extern CAN_HandleTypeDef hcan1;
 namespace {
 
 // ------------------------------------------------------------ TiltMonitor
+// ------------------------------------------------------------ TiltMonitor
+// LIS3DSH'i 10 ms'de bir okur, devrilmeyi debounce eder ve FaultManager'a bildirir
 class TiltMonitor {
 public:
-  explicit TiltMonitor(SPI_HandleTypeDef& spi) : spi_(spi) {}
+  TiltMonitor(SPI_HandleTypeDef& spi, FaultManager& faults) : spi_(spi), faults_(faults) {}
 
   void start(UBaseType_t priority) {
-    xTaskCreate(&TiltMonitor::taskEntry, "Tilt", 256, this, priority, &handle_);
+    xTaskCreate(&TiltMonitor::taskEntry, "Tilt", 256, this, priority, nullptr);
   }
-
-  void requestClear() {
-    if (handle_ != nullptr) {
-      xTaskNotifyGive(handle_);
-    }
-  }
-
-  // Başka task'lardan okunabilir (atomic: okuma yarıda kesilemez)
-  bool isLatched() const { return latched_.load(); }
 
 private:
   static constexpr int16_t  kTiltLimit      = 11800;
@@ -57,17 +51,17 @@ private:
     for (;;) {
       const bool tilted = isTilted(readAxis(kRegOutX), readAxis(kRegOutY));
 
+      // Debounce: kesintisiz eğimi say, bir kez bile düzse sıfırla
       if (tilted) {
         if (tiltCount_ < kConfirmSamples) { tiltCount_++; }
       } else {
         tiltCount_ = 0;
       }
 
-      if (tiltCount_ >= kConfirmSamples) { latched_ = true; }
+      // Kararı FaultManager veriyor: biz sadece "şu an onaylı devrilme var mı" diyoruz
+      faults_.reportRollover(tiltCount_ >= kConfirmSamples);
 
-      if (ulTaskNotifyTake(pdTRUE, 0) > 0 && !tilted) { latched_ = false; }
-
-      const bool latched = latched_.load();
+      const bool latched = faults_.isLatched();
       setLeds(!latched, latched);
       vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10));
     }
@@ -109,16 +103,14 @@ private:
   }
 
   SPI_HandleTypeDef& spi_;
-  TaskHandle_t handle_ = nullptr;
-  uint32_t tiltCount_ = 0;
-  std::atomic<bool> latched_{false};
+  FaultManager&      faults_;
+  uint32_t           tiltCount_ = 0;
 };
-
 // -------------------------------------------------------------- Heartbeat
 // Her 100 ms'de bir 0x100: [durum, çalışma süresi (ms, 4 byte)]
 class Heartbeat {
 public:
-  Heartbeat(CanBus& can, const TiltMonitor& tilt) : can_(can), tilt_(tilt) {}
+	Heartbeat(CanBus& can, const FaultManager& faults) : can_(can), faults_(faults) {}
 
   void start(UBaseType_t priority) {
     xTaskCreate(&Heartbeat::taskEntry, "Heartbeat", 256, this, priority, nullptr);
@@ -134,7 +126,7 @@ private:
     for (;;) {
       const uint32_t uptime = xTaskGetTickCount();   // 1 tick = 1 ms
       const uint8_t data[5] = {
-        static_cast<uint8_t>(tilt_.isLatched() ? 1 : 0),
+    	static_cast<uint8_t>(faults_.isLatched() ? 1 : 0),
         static_cast<uint8_t>(uptime >> 24),
         static_cast<uint8_t>(uptime >> 16),
         static_cast<uint8_t>(uptime >> 8),
@@ -146,7 +138,7 @@ private:
   }
 
   CanBus& can_;
-  const TiltMonitor& tilt_;
+  const FaultManager& faults_;
 };
 
 // -------------------------------------------------------------- CanRouter
@@ -176,12 +168,13 @@ private:
   UdsServer& uds_;
 };
 
-/// Statik nesneler
-CanBus      canBus(hcan1);
-TiltMonitor tiltMonitor(hspi1);
-Heartbeat   heartbeat(canBus, tiltMonitor);
-UdsServer   udsServer(canBus);
-CanRouter   canRouter(canBus, udsServer);
+// Statik nesneler
+CanBus       canBus(hcan1);
+FaultManager faultManager;
+TiltMonitor  tiltMonitor(hspi1, faultManager);
+Heartbeat    heartbeat(canBus, faultManager);
+UdsServer    udsServer(canBus, faultManager);
+CanRouter    canRouter(canBus, udsServer);
 
 // ISO-TP'nin Flow Control göndermek için kullandığı fonksiyon
 void udsCanSend(const uint8_t* data, uint8_t len)
@@ -189,9 +182,11 @@ void udsCanSend(const uint8_t* data, uint8_t len)
   canBus.send(UdsServer::kResponseId, data, len, pdMS_TO_TICKS(10));
 }
 
+}  // namespace
+
 extern "C" void app_main(void)
 {
-  if (!canBus.init()) {
+  if (!canBus.init() || !faultManager.init()) {
     Error_Handler();
   }
   udsServer.init(udsCanSend);
@@ -199,9 +194,11 @@ extern "C" void app_main(void)
   canRouter.start(3);
   heartbeat.start(2);
 }
+
+// Buton (main.c): yerel "arızayı temizle", UDS 0x14 ile aynı kural
 extern "C" void app_request_clear(void)
 {
-  tiltMonitor.requestClear();
+  faultManager.clear();
 }
 
 extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan)
@@ -209,5 +206,4 @@ extern "C" void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan)
   if (hcan == &hcan1) {
     canBus.onRxInterrupt();
   }
-}
 }

@@ -2,8 +2,8 @@
 
 #include <cstdint>
 #include "can_bus.hpp"
+#include "fault_manager.hpp"
 
-// isotp.h bir C başlığı ve extern "C" koruması yok: biz ekliyoruz
 extern "C" {
 #include "isotp.h"
 }
@@ -14,19 +14,22 @@ public:
   static constexpr uint32_t kRequestId  = 0x7E0;
   static constexpr uint32_t kResponseId = 0x7E8;
 
-  explicit UdsServer(CanBus& can) : can_(can) {}
+  UdsServer(CanBus& can, FaultManager& faults) : can_(can), faults_(faults) {}
 
   void init(IsoTpCanSendFunc sendFunc);
-  void onCanFrame(const CanFrame& frame);   // gelen her CAN mesajı buraya
+  void onCanFrame(const CanFrame& frame);
 
 private:
   void handleRequest(const uint8_t* req, uint16_t len);
-  void handleReadDataById(const uint8_t* req, uint16_t len);
   void handleSessionControl(const uint8_t* req, uint16_t len);
+  void handleReadDataById(const uint8_t* req, uint16_t len);
+  void handleReadDtc(const uint8_t* req, uint16_t len);
+  void handleClearDtc(const uint8_t* req, uint16_t len);
   void sendResponse(const uint8_t* data, uint8_t len);
   void sendNegative(uint8_t service, uint8_t nrc);
   void enterBootloader();
 
-  CanBus&      can_;
-  IsoTpContext isotp_{};
+  CanBus&       can_;
+  FaultManager& faults_;
+  IsoTpContext  isotp_{};
 };
