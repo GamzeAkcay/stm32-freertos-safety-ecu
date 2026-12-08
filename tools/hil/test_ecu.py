@@ -95,3 +95,91 @@ def test_update_over_can_without_touching_the_board(ecu):
     assert res.returncode == 0, res.stdout + res.stderr
     assert ecu.read_version() == before                   # same image re-flashed
     print(f"    full cycle: {time.time() - t0:.1f} s")
+
+
+# ---------------------------------------------------------------------------
+# Watchdog and boot confirmation
+# ---------------------------------------------------------------------------
+RESET_CAUSE_WATCHDOG = 0x02
+BOOT_CONFIRM_TIME = 5.0          # s of healthy operation before the app confirms its boot
+
+
+def test_watchdog_resets_a_hung_task(ecu):
+    """REQ-F05, REQ-B05: a hung task -> watchdog reset -> application restarts,
+    knows why it was reset, and confirms the boot after 5 s of healthy operation."""
+    ecu.wait_boot_confirmed()            # previous test may have just restarted the ECU
+    t_inject = ecu.inject_hang()
+    t_last = ecu.last_heartbeat_before_silence()
+    reset_time = t_last - t_inject
+
+    t_back = ecu.wait_for_app(timeout=10.0)
+    cause = ecu.reset_cause()
+    count_after_start = ecu.boot_count()
+    print(f"\n    task hung -> last heartbeat: {reset_time * 1000:.0f} ms"
+          f" | back online after {t_back:.1f} s (incl. 2 s bootloader window)"
+          f" | reset cause 0x{cause:02X} | boot count {count_after_start}")
+
+    assert reset_time < 1.2              # 200 ms supervisor window + IWDG (LSI tolerance)
+    assert cause == RESET_CAUSE_WATCHDOG
+    assert count_after_start == 1        # started, not yet confirmed
+
+    time.sleep(BOOT_CONFIRM_TIME + 0.5)
+    assert ecu.boot_count() == 0         # confirmed healthy
+
+
+# ---------------------------------------------------------------------------
+# Crashing image: the bootloader must give up after 3 unconfirmed boots
+# ---------------------------------------------------------------------------
+BROKEN_IMAGE = Path(__file__).parent / "broken_image.bin"
+
+
+@pytest.mark.skipif(not BROKEN_IMAGE.exists(), reason="hil/broken_image.bin not built")
+def test_bootloader_stops_starting_a_crashing_image(ecu):
+    """REQ-B04: an image that hangs at start-up is started exactly 3 times;
+    then the bootloader stays and the board is recovered over CAN."""
+    client = Path.home() / "update_client.py"
+    good = Path.home() / "safety_ecu.bin"
+    good_version = ecu.read_version()
+
+    # 1. Flash the crashing image (its CRC is valid, so the bootloader will start it).
+    #    Stop the client as soon as it has sent the reset: from here on we watch the bus.
+    proc = subprocess.Popen(["python3", "-u", str(client), str(BROKEN_IMAGE)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    out = []
+    for line in proc.stdout:
+        out.append(line)
+        if line.startswith("reset sent"):
+            break
+    proc.kill()
+    proc.wait()
+    assert out and out[-1].startswith("reset sent"), "".join(out)
+
+    # 2. Watch who answers for 14 s. Expected: bootloader window (2 s) -> silence
+    #    (the image hangs until the watchdog resets it), three times; then only
+    #    the bootloader, because 3 starts were never confirmed.
+    timeline = []
+    t0 = time.time()
+    while time.time() - t0 < 14.0:
+        timeline.append((time.time() - t0, ecu.probe()))
+        time.sleep(0.1)
+
+    starts, prev = [], None
+    for t, who in timeline:
+        if who is None and prev == "bootloader":
+            starts.append(t)                  # bootloader went silent: it started the image
+        prev = who
+    steady = [who for t, who in timeline if t > timeline[-1][0] - 4.0]
+    print("\n    crashing image started at " + ", ".join(f"{t:.1f} s" for t in starts)
+          + f" | last 4 s: {steady.count('bootloader')}/{len(steady)} probes answered"
+          f" by the bootloader, {steady.count('app')} by an application")
+    assert "app" not in [who for _, who in timeline]
+    assert len(starts) == 3
+    assert all(who == "bootloader" for who in steady)
+
+    # 3. Recover over CAN with the good image.
+    t1 = time.time()
+    res = subprocess.run(["python3", str(client), str(good)],
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert ecu.read_version() == good_version
+    print(f"    recovered with {good_version} over CAN in {time.time() - t1:.1f} s")

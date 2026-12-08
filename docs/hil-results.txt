@@ -1,25 +1,32 @@
 ============================= test session starts ==============================
 platform linux -- Python 3.11.2, pytest-7.2.1, pluggy-1.0.0+repack -- /usr/bin/python3
 rootdir: /home/gamze/hil
-collecting ... collected 7 items
+collecting ... collected 9 items
 
 test_ecu.py::test_version_is_reported 
-    version v1.3, response time 0.6 ms
+    version v1.4, response time 0.7 ms
 PASSED
 test_ecu.py::test_unknown_data_identifier_is_rejected PASSED
 test_ecu.py::test_heartbeat_period 
-    30 frames | ECU clock: 100..100 ms | tester clock: mean 99.80 ms, worst deviation 0.26 ms
+    31 frames | ECU clock: 100..100 ms | tester clock: mean 99.99 ms, worst deviation 0.02 ms
 PASSED
 test_ecu.py::test_rollover_dtc_lifecycle PASSED
 test_ecu.py::test_short_tilt_is_debounced PASSED
 test_ecu.py::test_fault_reaction_time 
-    injection -> fault reported on CAN: 508 ms (500 ms debounce + up to 100 ms heartbeat period)
+    injection -> fault reported on CAN: 564 ms (500 ms debounce + up to 100 ms heartbeat period)
 PASSED
 test_ecu.py::test_update_over_can_without_touching_the_board 
-    new application: v1.3
-    version: v1.3 -> v1.3
-    total time, without touching the board: 7.5 s
-    full cycle: 8.4 s
+    new application: v1.4
+    version: v1.4 -> v1.4
+    total time, without touching the board: 7.6 s
+    full cycle: 8.5 s
+PASSED
+test_ecu.py::test_watchdog_resets_a_hung_task 
+    task hung -> last heartbeat: 437 ms | back online after 2.4 s (incl. 2 s bootloader window) | reset cause 0x02 | boot count 1
+PASSED
+test_ecu.py::test_bootloader_stops_starting_a_crashing_image 
+    crashing image started at 2.3 s, 5.1 s, 7.9 s | last 4 s: 40/40 probes answered by the bootloader, 0 by an application
+    recovered with v1.4 over CAN in 8.2 s
 PASSED
 
 =============================== warnings summary ===============================
@@ -28,4 +35,4 @@ PASSED
     entries = entry_points().get("can.interface", ())
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-======================== 7 passed, 1 warning in 13.21s =========================
+======================== 9 passed, 1 warning in 53.85s =========================
