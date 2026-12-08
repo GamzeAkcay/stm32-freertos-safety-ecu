@@ -2,8 +2,9 @@
 
 #include <atomic>
 
-// Test özelliği: donanıma dokunmadan sensör girdisini taklit eder (UDS 0x31)
-// Üretim yazılımında derlemeden çıkarılır; burada demo ve HIL testi için açık
+// Test özellikleri: donanıma dokunmadan arızayı taklit eder (UDS 0x31)
+
 struct FaultInjection {
-  std::atomic<bool> rollover{false};
+  std::atomic<bool> rollover{false};   // F001: devrilme taklidi
+  std::atomic<bool> hangTilt{false};   // F002: TiltMonitor task'ını kilitle (watchdog testi)
 };

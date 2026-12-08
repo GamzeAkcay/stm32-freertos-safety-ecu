@@ -1,4 +1,5 @@
 #include "uds_server.hpp"
+#include "boot_info.hpp"
 #include "main.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -7,7 +8,7 @@
 namespace {
 
 // F189: yazılım sürümü (4 karakter: cevap tek çerçeveye sığmalı)
-constexpr uint8_t kSwVersion[4] = { 'v', '1', '.', '3' };
+constexpr uint8_t kSwVersion[4] = { 'v', '1', '.', '4' };
 
 // Bootloader'a bırakılan not: CCM RAM'in başı, reset sonrası silinmez
 volatile uint32_t* const kBootRequest = reinterpret_cast<volatile uint32_t*>(0x10000000);
@@ -80,7 +81,7 @@ void UdsServer::handleSessionControl(const uint8_t* req, uint16_t len)
   }
 }
 
-// 22 F1 89 -> 62 F1 89 'v' '1' '.' '3'
+// 22 F1 89 -> sürüm, 22 FD 00 -> son reset nedeni, 22 FD 01 -> onaylanmamış açılış sayısı
 void UdsServer::handleReadDataById(const uint8_t* req, uint16_t len)
 {
   if (len != 3) {
@@ -88,13 +89,23 @@ void UdsServer::handleReadDataById(const uint8_t* req, uint16_t len)
     return;
   }
   const uint16_t did = static_cast<uint16_t>((req[1] << 8) | req[2]);
-  if (did != 0xF189) {
+
+  if (did == 0xF189) {
+    uint8_t resp[7] = { 0x62, req[1], req[2] };
+    std::memcpy(&resp[3], kSwVersion, sizeof(kSwVersion));
+    sendResponse(resp, sizeof(resp));
+  } else if (did == 0xFD00) {
+    const uint8_t resp[4] = { 0x62, req[1], req[2],
+                              static_cast<uint8_t>(boot_info::resetCause()) };
+    sendResponse(resp, sizeof(resp));
+  } else if (did == 0xFD01) {
+    const uint32_t n = boot_info::bootCount();
+    const uint8_t resp[4] = { 0x62, req[1], req[2],
+                              static_cast<uint8_t>(n > 255 ? 255 : n) };
+    sendResponse(resp, sizeof(resp));
+  } else {
     sendNegative(kSidReadDataById, kNrcRequestOutOfRange);
-    return;
   }
-  uint8_t resp[7] = { 0x62, req[1], req[2] };
-  std::memcpy(&resp[3], kSwVersion, sizeof(kSwVersion));
-  sendResponse(resp, sizeof(resp));
 }
 
 // 19 02 <maske> -> 59 02 <desteklenen bitler> [DTC (3 byte) + durum]
@@ -142,7 +153,8 @@ void UdsServer::handleClearDtc(const uint8_t* req, uint16_t len)
   sendResponse(resp, sizeof(resp));
 }
 
-// 31 01 F0 01 -> devrilme taklidini başlat, 31 02 F0 01 -> durdur (test özelliği)
+// 31 01/02 F0 01 -> devrilme taklidi başlat/durdur
+// 31 01/02 F0 02 -> TiltMonitor task'ını kilitle/bırak (watchdog testi)
 void UdsServer::handleRoutineControl(const uint8_t* req, uint16_t len)
 {
   if (len != 4) {
@@ -151,14 +163,21 @@ void UdsServer::handleRoutineControl(const uint8_t* req, uint16_t len)
   }
   const uint8_t  sub = req[1];
   const uint16_t rid = static_cast<uint16_t>((req[2] << 8) | req[3]);
-  if (rid != 0xF001) {
+
+  std::atomic<bool>* target = nullptr;
+  if (rid == 0xF001) {
+    target = &injection_.rollover;
+  } else if (rid == 0xF002) {
+    target = &injection_.hangTilt;
+  } else {
     sendNegative(kSidRoutineControl, kNrcRequestOutOfRange);
     return;
   }
+
   if (sub == 0x01) {
-    injection_.rollover = true;
+    target->store(true);
   } else if (sub == 0x02) {
-    injection_.rollover = false;
+    target->store(false);
   } else {
     sendNegative(kSidRoutineControl, kNrcSubFunctionNotSupported);
     return;
