@@ -1,12 +1,10 @@
 # STM32 FreeRTOS Safety ECU
 
-A small automotive-style ECU on an STM32F407: a **FreeRTOS application written in embedded C++** that monitors the board for rollover, latches a safe state on faults, and is **diagnosed and updated over CAN with UDS** through my own bootloader, without touching the board.
+A small automotive-style ECU on an STM32F407: a **FreeRTOS application written in embedded C++** that monitors the board for rollover, latches a safe state on faults, supervises its own tasks with a watchdog, and is **diagnosed and updated over CAN with UDS** through my own bootloader, without touching the board.
 
-It is the application side of my [STM32 UDS bootloader](https://github.com/GamzeAkcay/stm32-uds-bootloader): the bootloader verifies and starts this application, and the application hands control back to the bootloader when a tester requests a software update. If a new image keeps crashing, the watchdog and a boot counter make the bootloader stay in update mode instead of boot-looping.
+It is the application side of my [STM32 UDS bootloader](https://github.com/GamzeAkcay/stm32-uds-bootloader). The bootloader verifies and starts this application; the application hands control back when a tester requests an update. If a new image keeps crashing, the watchdog and a boot counter make the bootloader stop starting it and stay in update mode, so the board can always be recovered over CAN.
 
-Requirements are written before the code, and every requirement gets a measured or tested result: [docs/requirements.md](docs/requirements.md)
-
-> 🚧 **Work in progress.** The status table shows what is implemented and verified today. Nothing is marked done until it has been tested on hardware.
+Everything below is verified by an **automated hardware-in-the-loop (HIL) test suite** that runs on a Raspberry Pi connected to the ECU over CAN: **9/9 tests pass** ([full output](docs/hil-results.txt)). Requirements were written before the code, and each one has a measured or tested result: [docs/requirements.md](docs/requirements.md).
 
 ## System overview
 
@@ -14,57 +12,72 @@ Requirements are written before the code, and every requirement gets a measured 
  Raspberry Pi (tester)                         STM32F407G-DISC1 (ECU)
  ┌──────────────────────┐   CAN 500 kbit/s   ┌──────────────────────────────┐
  │ Python HIL test suite│◄──────────────────►│ 0x08000000  UDS bootloader   │
- │ python-can + pytest  │  UDS on ISO-TP     │             (CRC check, boot │
- │ MCP2515              │  0x7E0 / 0x7E8     │              counter)        │
- └──────────────────────┘                    │ 0x08008000  FreeRTOS app     │
-                                             │             (this repo, C++) │
+ │ python-can + pytest  │  UDS on ISO-TP     │             CRC check, boot  │
+ │ MCP2515              │  0x7E0 / 0x7E8     │             counter          │
+ │                      │  heartbeat 0x100   │ 0x08008000  FreeRTOS app     │
+ └──────────────────────┘                    │             (this repo, C++) │
                                              │ SN65HVD230                   │
                                              └──────────────────────────────┘
 ```
 
-**Update flow:** tester reads the software version (`0x22 F189`) → requests the programming session (`0x10 02`) → the application leaves a marker and resets → the bootloader sees the marker, stays in programming mode and receives the new image → the new application starts → tester reads the new version.
+**Update flow:** tester reads the software version (`0x22 F189`) → requests the programming session (`0x10 02`) → the application leaves a marker in RAM and resets → the bootloader sees the marker, stays in programming mode and receives the new image → the new application starts → tester reads the new version.
 
-## Status
+## Measured results (HIL, tester clock)
 
-| Feature | Requirement | Status |
-|---|---|---|
-| FreeRTOS setup (native API, TIM6 timebase, stack-overflow and malloc-failed hooks) | REQ-R03 | ✅ Done |
-| ISR → queue → task pattern with debounce (user button) | – | ✅ Done |
-| LIS3DSH accelerometer over SPI1, periodic 10 ms sampling (`vTaskDelayUntil`) | REQ-T01 | ✅ Done (jitter not yet measured) |
-| Rollover detection: > ~45° for 500 ms continuously | REQ-F01 | ✅ Done, verified by hand |
-| Latched safe state, cleared only when the fault is gone | REQ-F03 | ✅ Done (cleared via UDS `0x14`; rejected with NRC 0x22 while the fault is active) |
-| Started by the bootloader from `0x08008000` | REQ-B01 | ✅ Done (5/5 resets, verified by hand) |
-| Application layer in embedded C++ (static allocation, no exceptions/RTTI) | REQ-R05 | ✅ Done |
-| CAN driver task with queue-based RX and mutex-protected TX, 100 ms heartbeat | REQ-T02 | ✅ Done (period checked with candump; precise measurement pending) |
-| UDS server in the application: `0x22` read version, `0x10 02` hand over to bootloader | REQ-B02, B03, T04 | ✅ Done (0x22 F189 and 0x10 02 verified on hardware; response time not yet measured) |
-| Update over CAN without touching the board | REQ-B03 | ✅ Done (v1.0 → v1.1 over CAN, verified on hardware) |
-| DTCs: read with `0x19`, clear with `0x14` | REQ-F04 | ✅ Done (DTC 0x900100, status 0x09 active / 0x08 stored, verified on hardware) |
-| Independent watchdog with per-task liveness check-ins, reset cause readable over UDS | REQ-F05 | ⏳ Planned |
-| Boot counter: bootloader stops jumping into an image that keeps crashing | REQ-B04, B05 | ⏳ Planned |
-| Automated HIL test suite on the Raspberry Pi (pytest + python-can) | all | ✅ Done (7/7 passed) |
-| Timing measurements with a logic analyzer | REQ-T01, T03 | ⏳ Planned |
+| What | Result |
+|---|---|
+| UDS response time (`0x22 F189`) | 0.6 ms |
+| Heartbeat period, 30 frames | mean 99.99 ms, worst deviation 0.03 ms |
+| Tilt (injected) → fault reported on CAN | 515–567 ms (500 ms debounce + up to 100 ms heartbeat period) |
+| 300 ms tilt | ignored, no DTC (debounce works) |
+| Update over CAN, running app → new app, no button pressed | 7.6 s |
+| Hung task → watchdog reset (last heartbeat seen) | 438–464 ms |
+| Reset cause read back after the watchdog reset | `0x02` watchdog |
+| Boot counter after the reset → after 5 s healthy | 1 → 0 (boot confirmed) |
+| Crashing image: starts by the bootloader | exactly 3 (at 2.3 s, 5.1 s, 7.9 s), then it stays in update mode |
+| Recovery from the crashing image over CAN | 8.4 s |
 
-## Planned software structure
+## Software structure
 
-The hardware-near code generated by STM32CubeMX (`main.c`, HAL, interrupt handlers) stays in C. The application starts from a single `extern "C"` entry point, and everything above the drivers is written in C++:
+The hardware-near code generated by STM32CubeMX (`main.c`, HAL, interrupt handlers) stays in C. The application starts from a single `extern "C"` entry point (`app_main`), and everything above the drivers is C++:
 
 | Class | Responsibility |
 |---|---|
 | `CanBus` | CAN RX (ISR → queue → task) and mutex-protected TX |
-| `UdsServer` | Dispatches UDS requests to services (`0x10`, `0x14`, `0x19`, `0x22`, `0x31`) |
-| `FaultManager` | Fault state machine: debounce, latching, DTC storage |
-| `TiltMonitor` | Periodic accelerometer sampling and rollover detection |
-| `Watchdog` | Collects task check-ins and feeds the independent watchdog |
+| `CanRouter` | Task that takes received frames from the queue and passes them to the UDS server |
+| `UdsServer` | UDS services `0x10`, `0x14`, `0x19`, `0x22`, `0x31` on top of ISO-TP |
+| `FaultManager` | Fault state machine (Ok → Active → Stored), DTC status, mutex-protected |
+| `TiltMonitor` | 10 ms accelerometer sampling over SPI (`vTaskDelayUntil`), debounce |
+| `Heartbeat` | 100 ms status frame on CAN |
+| `Watchdog` | Supervisor task: collects task check-ins, feeds the independent watchdog, confirms the boot |
+| `boot_info` | Reset cause and boot counter shared with the bootloader |
 
 The ISO-TP layer is reused from the bootloader (C, written from scratch without a library).
 
-**Embedded C++ rules in this project:** all objects are allocated statically at startup (no `new`, no heap after the scheduler starts), exceptions and RTTI are disabled, errors are returned as values.
+**Embedded C++ rules:** all objects are allocated statically (no `new`, no heap after the scheduler starts), exceptions and RTTI are disabled (`-fno-exceptions -fno-rtti`), errors are returned as values, shared state is accessed through queues, a mutex with an RAII lock, an event group or `std::atomic`.
 
 ## Design notes
 
-- **Debounce instead of instant reaction.** Shaking the board briefly pushes the X/Y reading over the threshold. A fault is confirmed only after 50 consecutive tilted samples (500 ms); a single level sample resets the counter.
-- **Latched safe state.** Once confirmed, the fault stays active even if the board is put back level. It is cleared only by an explicit command, and only if the fault condition is gone.
+- **Watchdog supervisor, not "feed it in a timer".** The tilt, CAN RX and heartbeat tasks each set a bit in an event group. A supervisor task checks the bits every 200 ms and feeds the independent watchdog only if *all* of them checked in. One hung task is enough to stop the feeding and reset the MCU. The HIL test hangs the tilt task on purpose with a UDS fault-injection routine (`0x31`, routine `F002`).
+- **Boot counter handshake with the bootloader.** A small shared area in CCM RAM (`0x10000000`, used by neither image, survives a reset) holds a magic word, the reset cause and a counter. The bootloader copies `RCC->CSR` there and clears the reset flags, increments the counter before every jump, and stops jumping when it reaches 3. The application clears it after running 5 s with all tasks alive. A programming session also clears it, so a fixed image can always be loaded.
+- **A test that proves itself.** The crashing-image test does not trust the bootloader's logic: it watches the bus and counts how many times the bootloader goes silent (it started the image, the watchdog reset it). If my probing had kept the bootloader from starting the image, the test would count 0 and fail.
+- **The heartbeat test found a clock problem.** The ECU counted exactly 100 ms between heartbeats, but the tester measured 99.76 ms: the MCU clock was 0.24 % fast. The PLL was fed from the internal RC oscillator (HSI) instead of the 8 MHz crystal (HSE). After switching to HSE the tester measures 99.99 ms.
+- **Debounce instead of instant reaction.** Shaking the board briefly pushes the reading over the threshold. A fault is confirmed only after 50 consecutive tilted samples (500 ms); a single level sample resets the counter.
+- **Latched safe state.** A confirmed fault stays (DTC status `0x09`) while the board is tilted, becomes stored (`0x08`) when it is level again, and is cleared only by `0x14`. Clearing while the fault is still present is rejected with NRC `0x22`.
 - **First-SPI-transfer bug.** The first `WHO_AM_I` read returned `0xFF`. With CPOL = High, HAL enables the SPI peripheral on the first transfer, so SCK jumped from low to high *after* chip select was already low and the sensor lost sync. Fix: enable SPI before the first transaction.
+
+## UDS interface
+
+| Request | Use |
+|---|---|
+| `0x10 02` | Programming session → hand over to the bootloader |
+| `0x22 F189` / `FD00` / `FD01` | Software version / last reset cause / unconfirmed boots |
+| `0x19 02` | Read DTCs (rollover: `0x900100`) |
+| `0x14 FF FF FF` | Clear DTCs (rejected while the fault is active) |
+| `0x31 01/02 F001` | Fault injection: simulate a rollover on/off |
+| `0x31 01 F002` | Fault injection: hang the tilt task (watchdog test) |
+
+Heartbeat `0x100` every 100 ms: `[state, uptime ms (32-bit, big-endian)]`.
 
 ## Hardware
 
@@ -73,32 +86,25 @@ The ISO-TP layer is reused from the bootloader (C, written from scratch without 
 | STM32F407G-DISC1 | ECU: on-board LIS3DSH accelerometer, LEDs, user button |
 | SN65HVD230 | CAN transceiver on the ECU side |
 | Raspberry Pi 4B + MCP2515 | Tester node: UDS client, update tool, HIL test suite |
-| USB logic analyzer | Timing measurements |
 
 ## Repository layout
 
 ```
-firmware/   STM32CubeIDE project (CubeMX-generated C + application C++)
-docs/       requirements and verification results
-tools/      tester-side scripts (planned)
+firmware/        STM32CubeIDE project (CubeMX-generated C + application C++)
+docs/            requirements, verification results, HIL output
+tools/deploy.sh  build output → Pi → update over CAN
+tools/hil_run.sh copies the test suite to the Pi and runs it
+tools/hil/       pytest + python-can HIL test suite
 ```
 
-## Build
+## Build and test
 
-Open `firmware/stm32-freertos-motor-monitor` in STM32CubeIDE, build, and flash with the on-board ST-LINK. Peripheral configuration is in the `.ioc` file (open it with STM32CubeMX).
+1. Open `firmware/stm32-freertos-motor-monitor` in STM32CubeIDE and build. The application is linked to `0x08008000` and is started by the [bootloader](https://github.com/GamzeAkcay/stm32-uds-bootloader).
+2. On the Pi: `sudo ip link set can0 up type can bitrate 500000 restart-ms 100`
+3. `tools/deploy.sh` updates the ECU over CAN.
+4. `tools/hil_run.sh` runs the HIL suite. For the crashing-image test, build once with `#define SIMULATE_BROKEN_IMAGE` in `app_main.cpp` and copy the `.bin` to `tools/hil/broken_image.bin` (without it the test is skipped).
 
-## Test results
+## Not done yet
 
-Automated hardware-in-the-loop suite in [`tools/hil`](tools/hil) (pytest + python-can on the Raspberry Pi), started from the laptop with `tools/hil_run.sh`. Faults are simulated with a UDS routine (`0x31 F001`), so the board is never touched. Full output: [docs/hil-results.txt](docs/hil-results.txt)
-
-| Test | Requirement | Result |
-|---|---|---|
-| Software version via `0x22 F189` | REQ-B02, T04 | response in 0.7 ms |
-| Unknown data identifier rejected (NRC `0x31`) | – | passed |
-| Heartbeat period | REQ-T02 | 100 ms on the ECU clock (30/30 frames); tester-side mean 99.76 ms, worst deviation 0.31 ms |
-| Rollover DTC lifecycle: active → clear rejected → stored → cleared | REQ-F01, F03, F04, F06 | passed |
-| 300 ms tilt is debounced (no fault) | REQ-F01 | passed |
-| Fault reaction time (injection → fault on CAN) | REQ-F01 | 510 ms (500 ms debounce) |
-| Update over CAN without touching the board | REQ-B03 | 7.5 s update, 8.4 s full cycle |
-
-**7 passed in 13.2 s.**
+- Task timing jitter and fault-to-output latency with a logic analyzer (REQ-T01, T03), stack high-water marks (REQ-R01).
+- Shock detection (REQ-F02), host unit tests and CI.
